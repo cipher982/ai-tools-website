@@ -300,3 +300,12 @@ class TestEditorialVisibility:
         response = editorial_client.get("/compare/visible-tool-vs-other-tool")
         assert response.status_code == 410
         assert 'content="noindex, follow"' in response.text
+
+
+def test_sitemap_index_is_not_shadowed_by_static_files(monkeypatch):
+    monkeypatch.setattr(web_module, "_fetch_local_sitemap", lambda filename: f"<sitemapindex>{filename}</sitemapindex>")
+
+    response = TestClient(app).get("/sitemap.xml")
+
+    assert response.status_code == 200
+    assert "sitemap-index.xml" in response.text

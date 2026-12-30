@@ -2085,6 +2085,12 @@ def health():
     return {"status": "ok"}
 
 
+# FastHTML registers its static-file catch-all first, and newer releases match
+# *.xml there, which would shadow the sitemap routes. Explicit routes must win.
+_static_routes = [r for r in app.router.routes if getattr(r, "path", "").endswith(".{ext:static}")]
+app.router.routes[:] = [r for r in app.router.routes if r not in _static_routes] + _static_routes
+
+
 # For direct script execution
 if __name__ == "__main__":
     import uvicorn
