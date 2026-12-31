@@ -15,7 +15,9 @@ COPY pyproject.toml uv.lock ./
 COPY ai_tools_website ./ai_tools_website/
 
 # Install dependencies
-RUN uv sync
+RUN uv sync --frozen --no-dev
+# `uv run` must use what is installed here, not download development tools at start.
+ENV UV_NO_SYNC=1
 
 # Create logs directory for pipeline status
 RUN mkdir -p logs

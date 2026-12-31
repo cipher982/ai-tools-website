@@ -13,12 +13,8 @@ dependencies = [
     "beautifulsoup4>=4.13.3",
     "langsmith>=0.3.8",
     "click>=8.1.8",
-    "ipykernel>=6.29.5",
     "openai>=1.66.2",
     "croniter>=4.0.0",
-    "pytest>=8.3.0",
-    "pytest-cov>=5.0.0",
-    "ruff>=0.6.8",
 ]
 
 [build-system]
@@ -52,3 +48,10 @@ line-ending = "lf"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = "-v --cov" 
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-cov>=5.0.0",
+    "ruff>=0.6.8",
+]
