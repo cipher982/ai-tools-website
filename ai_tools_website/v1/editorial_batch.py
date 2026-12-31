@@ -17,7 +17,7 @@ from typing import Iterable
 import click
 
 from ai_tools_website.v1.data_manager import load_tools
-from ai_tools_website.v1.data_manager import save_tools_with_retry
+from ai_tools_website.v1.data_manager import save_tools
 from ai_tools_website.v1.editorial import EDITORIAL_ACTION_DELETE
 from ai_tools_website.v1.editorial import EDITORIAL_ACTION_NEEDS_REVIEW
 from ai_tools_website.v1.editorial import get_editorial_action
@@ -253,7 +253,7 @@ def run_editorial_review_batch(
     now = now or datetime.now(timezone.utc)
     reviewer = reviewer or review_tool
     loader = loader or load_tools
-    saver = saver or save_tools_with_retry
+    saver = saver or save_tools
     tools_doc = loader()
     tools = tools_doc.setdefault("tools", [])
     requested_slugs = normalize_requested_slugs(slugs)

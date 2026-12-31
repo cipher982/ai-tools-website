@@ -9,6 +9,9 @@ services:
       - "${WEB_PORT}"
     environment:
       - BASE_PATH=/aitools
+      - DATA_DIR=/data
+    volumes:
+      - ./data:/data:ro
     networks:
       - coolify
     restart: unless-stopped
@@ -24,6 +27,10 @@ services:
       context: .
       dockerfile: Dockerfile.updater
     env_file: .env
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - ./data:/data
     networks:
       - coolify
     restart: unless-stopped

@@ -1,6 +1,9 @@
 from xml.etree import ElementTree
 
+from ai_tools_website.v1 import sitemap_builder
 from ai_tools_website.v1.sitemap_builder import build_sitemaps
+from ai_tools_website.v1.sitemap_builder import fetch_sitemap
+from ai_tools_website.v1.sitemap_builder import publish_sitemaps
 
 
 def _example_tools_dataset():
@@ -105,3 +108,18 @@ def test_build_sitemaps_produces_expected_sections():
     }
     assert static_entries[base_url] == "2025-10-08"
     assert f"{base_url}/comparisons" not in static_entries
+
+
+def test_publish_sitemaps_writes_files_below_data_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(sitemap_builder, "load_tools", lambda: _example_tools_dataset())
+    base_url = "https://example.com/aitools"
+
+    sitemaps = publish_sitemaps(base_url)
+
+    for filename, content in sitemaps.items():
+        path = tmp_path / "sitemaps" / filename
+        assert path.read_bytes() == content
+        assert path.stat().st_mode & 0o777 == 0o644
+    assert fetch_sitemap("sitemap-index.xml") == sitemaps["sitemap-index.xml"].decode("utf-8")
+    assert fetch_sitemap("missing.xml") is None

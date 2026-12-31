@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from datetime import datetime
@@ -74,7 +75,7 @@ from ai_tools_website.v1.sitemap_builder import build_sitemaps
 from ai_tools_website.v1.sitemap_builder import fetch_sitemap
 
 load_dotenv()
-setup_logging()
+setup_logging(log_to_file=False)
 
 # Base path for subdirectory deployment
 BASE_PATH = os.getenv("BASE_PATH", "").rstrip("/")
@@ -125,11 +126,6 @@ def site_footer():
         A("About the curator", href=CREATOR_URL, **identity_attrs("drose_home")),
         _class="site-footer",
     )
-
-
-# MinIO public endpoint for screenshots
-MINIO_PUBLIC_URL = os.getenv("MINIO_PUBLIC_URL", "https://minio.drose.io")
-MINIO_BUCKET_NAME = os.getenv("MINIO_BUCKET_NAME", "aitools")
 
 
 def drose_aggregate_identify_script():
@@ -1043,18 +1039,6 @@ def render_tool_sections_v2(tool: dict) -> list:
     return blocks
 
 
-def get_screenshot_url(tool: dict) -> str | None:
-    """Get public URL for a tool's screenshot, if one exists."""
-    screenshot = tool.get("screenshot")
-    if not screenshot:
-        return None
-    key = screenshot.get("key")
-    if not key:
-        return None
-    # Construct public URL from MinIO endpoint
-    return f"{MINIO_PUBLIC_URL}/{MINIO_BUCKET_NAME}/{key}"
-
-
 def render_comparison_sections(comparison: dict, tool1_name: str, tool2_name: str) -> list:
     """Create content blocks for a comparison page."""
     blocks = []
@@ -1414,6 +1398,7 @@ def category_section(name, tools, use_internal_links=False):
 app, rt = fast_app(
     static_path=str(Path(__file__).parent / "static"),
     middleware=[Middleware(TrailingSlashMiddleware)],
+    secret_key=secrets.token_hex(32),  # no sessions are used; without a key FastHTML writes one to disk
 )
 
 
@@ -2043,7 +2028,7 @@ async def get_category_page(category_slug: str):
 
 
 def _fetch_local_sitemap(filename: str) -> str | None:
-    """Load sitemap from MinIO storage or rebuild on demand."""
+    """Load sitemap from DATA_DIR or rebuild on demand."""
     content = fetch_sitemap(filename)
     if content is not None:
         return content

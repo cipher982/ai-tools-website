@@ -23,7 +23,7 @@ from urllib.request import urlopen
 import click
 
 from ai_tools_website.v1.data_manager import load_tools
-from ai_tools_website.v1.data_manager import save_tools_with_retry
+from ai_tools_website.v1.data_manager import save_tools
 from ai_tools_website.v1.editorial import EDITORIAL_ACTION_DELETE
 from ai_tools_website.v1.editorial import EDITORIAL_ACTION_KEEP
 from ai_tools_website.v1.editorial import EDITORIAL_ACTION_NEEDS_REVIEW
@@ -515,7 +515,7 @@ def run_editorial_loop(
     """Run the autonomous editorial loop over the next batch of candidates."""
     now = now or datetime.now(timezone.utc)
     loader = loader or load_tools
-    saver = saver or save_tools_with_retry
+    saver = saver or save_tools
     publisher = publisher or _default_publisher
     cache_refresher = cache_refresher or _default_cache_refresher
     tierer = tierer or _default_tierer

@@ -6,13 +6,10 @@ os.environ.setdefault("BASE_PATH", "/aitools")
 
 import asyncio  # noqa: E402
 import sqlite3  # noqa: E402
-import tempfile  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
-from io import BytesIO  # noqa: E402
-from pathlib import Path  # noqa: E402
 
-from minio.error import S3Error  # noqa: E402
+import pytest  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from ai_tools_website.v1 import pipeline_db as pipeline_db_module  # noqa: E402
@@ -21,152 +18,56 @@ from ai_tools_website.v1.public_catalog import build_public_tool_record  # noqa:
 from ai_tools_website.v1.public_catalog import canonicalize_url  # noqa: E402
 
 
-def _make_sqlite_bytes() -> bytes:
-    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp_file:
-        tmp_path = Path(tmp_file.name)
-    try:
-        conn = sqlite3.connect(str(tmp_path))
-        conn.execute(pipeline_db_module.SCHEMA)
-        conn.execute(
-            """
-            INSERT INTO pipeline_runs (pipeline, status, started_at, duration_seconds, metrics)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            ("maintenance", "success", "2026-08-01T12:00:00+00:00", 1.5, "{}"),
-        )
-        conn.commit()
-        conn.close()
-        return tmp_path.read_bytes()
-    finally:
-        tmp_path.unlink(missing_ok=True)
+def test_pipeline_db_readonly_missing_file_is_empty_and_not_created(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+
+    with pipeline_db_module.pipeline_db(readonly=True) as conn:
+        rows = conn.execute("SELECT COUNT(*) FROM pipeline_runs").fetchone()
+        assert rows[0] == 0
+
+    assert not (tmp_path / "pipeline_history.db").exists()
 
 
-class _FakeMinIOResponse:
-    def __init__(self, data: bytes):
-        self._buf = BytesIO(data)
-        self.closed = False
-        self.released = False
+def test_pipeline_db_writes_in_place_and_readonly_reader_sees_rows(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    pipeline_db_module.record_pipeline_run(
+        "maintenance",
+        {"status": "success", "started_at": "2026-08-01T12:00:00+00:00", "duration_seconds": 2.0},
+    )
 
-    def read(self) -> bytes:
-        return self._buf.read()
-
-    def close(self) -> None:
-        self.closed = True
-
-    def release_conn(self) -> None:
-        self.released = True
-
-
-def test_pipeline_db_readonly_does_not_upload_and_closes_response(monkeypatch):
-    db_bytes = _make_sqlite_bytes()
-    fake_response = _FakeMinIOResponse(db_bytes)
-    put_calls = []
-
-    class _FakeClient:
-        def get_object(self, bucket, key):
-            return fake_response
-
-        def put_object(self, *args, **kwargs):
-            put_calls.append((args, kwargs))
-
-    monkeypatch.setattr(pipeline_db_module, "get_minio_client", lambda: _FakeClient())
+    assert (tmp_path / "pipeline_history.db").exists()
 
     with pipeline_db_module.pipeline_db() as conn:
         rows = conn.execute("SELECT pipeline, status FROM pipeline_runs").fetchall()
         assert len(rows) == 1
         assert rows[0]["pipeline"] == "maintenance"
 
-    assert fake_response.closed is True
-    assert fake_response.released is True
-    assert put_calls == []
+    with pipeline_db_module.pipeline_db(readonly=True) as conn:
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute(
+                "INSERT INTO pipeline_runs (pipeline, status, started_at) VALUES (?, ?, ?)",
+                ("maintenance", "error", "2026-08-02T12:00:00+00:00"),
+            )
 
 
-def test_pipeline_status_route_never_uploads_db(monkeypatch):
-    db_bytes = _make_sqlite_bytes()
-    fake_response = _FakeMinIOResponse(db_bytes)
-    put_calls = []
+def test_pipeline_db_writer_uses_busy_timeout(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
 
-    class _FakeClient:
-        def get_object(self, bucket, key):
-            return fake_response
+    with pipeline_db_module.pipeline_db(readonly=False) as conn:
+        timeout_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
 
-        def put_object(self, *args, **kwargs):
-            put_calls.append((args, kwargs))
+    assert timeout_ms == 30000
 
+
+def test_pipeline_status_route_never_writes_database(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(web_module, "_pipeline_status_cache", None)
     monkeypatch.setattr(web_module, "_pipeline_status_cache_at", None)
-    monkeypatch.setattr(pipeline_db_module, "get_minio_client", lambda: _FakeClient())
 
     client = TestClient(web_module.app, raise_server_exceptions=False)
     resp = client.get("/pipeline-status")
     assert resp.status_code == 200
-    assert fake_response.closed is True
-    assert fake_response.released is True
-    assert put_calls == []
-
-
-def test_pipeline_db_transient_error_never_overwrites_minio(monkeypatch):
-    put_calls = []
-
-    class _ErrorClient:
-        def get_object(self, bucket, key):
-            raise S3Error(
-                "InternalError",
-                "transient backend error",
-                "/aitools/pipeline_history.db",
-                "req-1",
-                "host-1",
-                None,
-            )
-
-        def put_object(self, *args, **kwargs):
-            put_calls.append((args, kwargs))
-
-    monkeypatch.setattr(pipeline_db_module, "get_minio_client", lambda: _ErrorClient())
-
-    # Readonly read degrades to an empty local DB without writing to MinIO.
-    with pipeline_db_module.pipeline_db(readonly=True) as conn:
-        rows = conn.execute("SELECT COUNT(*) FROM pipeline_runs").fetchone()
-        assert rows[0] == 0
-    assert put_calls == []
-
-    # Read-write mode refuses to proceed so MinIO cannot be overwritten with an empty DB.
-    raised = False
-    try:
-        with pipeline_db_module.pipeline_db(readonly=False):
-            pass
-    except S3Error:
-        raised = True
-    assert raised is True
-    assert put_calls == []
-
-
-def test_pipeline_db_nosuchkey_readwrite_creates_and_uploads(monkeypatch):
-    uploaded = []
-
-    class _MissingClient:
-        def get_object(self, bucket, key):
-            raise S3Error(
-                "NoSuchKey",
-                "Object does not exist",
-                "/aitools/pipeline_history.db",
-                "req-2",
-                "host-2",
-                None,
-            )
-
-        def put_object(self, bucket, key, stream, length, **kwargs):
-            uploaded.append((bucket, key, len(stream.read()), length))
-
-    monkeypatch.setattr(pipeline_db_module, "get_minio_client", lambda: _MissingClient())
-
-    pipeline_db_module.record_pipeline_run(
-        "maintenance",
-        {"status": "success", "started_at": "2026-08-01T12:00:00+00:00", "duration_seconds": 2.0},
-    )
-    assert len(uploaded) == 1
-    assert uploaded[0][1] == pipeline_db_module.DB_FILE_KEY
-    assert uploaded[0][2] > 0
+    assert not (tmp_path / "pipeline_history.db").exists()
 
 
 def test_build_enhanced_pipeline_data_cached_60s(monkeypatch):

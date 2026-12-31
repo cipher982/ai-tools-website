@@ -6,7 +6,6 @@ import logging
 import os
 from datetime import datetime
 from datetime import timezone
-from io import BytesIO
 from typing import Dict
 from typing import Iterable
 from typing import List
@@ -17,14 +16,13 @@ from xml.etree.ElementTree import SubElement
 from xml.etree.ElementTree import tostring
 
 import click
-from minio.error import S3Error
 
-from ai_tools_website.v1.data_manager import BUCKET_NAME
-from ai_tools_website.v1.data_manager import get_minio_client
 from ai_tools_website.v1.data_manager import load_tools
 from ai_tools_website.v1.editorial import is_indexable_tool
 from ai_tools_website.v1.seo_utils import generate_category_slug
 from ai_tools_website.v1.seo_utils import generate_tool_slug
+from ai_tools_website.v1.storage import read_text
+from ai_tools_website.v1.storage import write_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -209,45 +207,29 @@ def build_sitemaps(tools_data: Dict[str, Dict], base_url: str) -> Dict[str, byte
 
 
 def publish_sitemaps(base_url: str, *, dry_run: bool = False) -> Dict[str, bytes]:
-    """Load tools data and publish sitemap files to MinIO."""
+    """Load tools data and write sitemap files below DATA_DIR."""
     tools_data = load_tools()
     sitemaps = build_sitemaps(tools_data, base_url)
 
     if dry_run:
-        logger.info("Dry run enabled; sitemap XML not uploaded.")
+        logger.info("Dry run enabled; sitemap files not written.")
         return sitemaps
 
-    client = get_minio_client()
     for filename, content in sitemaps.items():
-        key = f"{SITEMAP_PREFIX}{filename}"
-        data = BytesIO(content)
-        client.put_object(
-            BUCKET_NAME,
-            key,
-            data,
-            length=len(content),
-            content_type="application/xml",
-        )
-        logger.info("Uploaded %s (%d bytes)", key, len(content))
+        path = f"{SITEMAP_PREFIX}{filename}"
+        write_bytes(path, content)
+        logger.info("Wrote %s (%d bytes)", path, len(content))
     return sitemaps
 
 
 def fetch_sitemap(filename: str) -> Optional[str]:
-    """Fetch a sitemap file from MinIO."""
-    client = get_minio_client()
-    key = f"{SITEMAP_PREFIX}{filename}"
-    try:
-        response = client.get_object(BUCKET_NAME, key)
-        return response.read().decode("utf-8")
-    except S3Error as exc:
-        if "NoSuchKey" not in str(exc):
-            logger.warning("Failed to fetch sitemap %s: %s", filename, exc)
-        return None
+    """Read a sitemap file from DATA_DIR."""
+    return read_text(f"{SITEMAP_PREFIX}{filename}")
 
 
 @click.command()
 @click.option("--base-url", help="Absolute base URL for the site (e.g., https://drose.io/aitools).")
-@click.option("--dry-run", is_flag=True, help="Render sitemaps without uploading to storage.")
+@click.option("--dry-run", is_flag=True, help="Render sitemaps without writing files.")
 def main(base_url: Optional[str], dry_run: bool) -> None:
     """CLI entry point for sitemap publishing."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")

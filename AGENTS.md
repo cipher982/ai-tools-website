@@ -1,10 +1,10 @@
-AI Tools directory at drose.io/aitools. Slim AI/LLM product directory with homepage, category pages, and tool pages. FastHTML/Python app with MinIO or local JSON storage.
+AI Tools directory at drose.io/aitools. Slim AI/LLM product directory with homepage, category pages, and tool pages. FastHTML/Python app with file storage under `DATA_DIR` (default `data`).
 
 ## Architecture
 
 - **Web container**: FastHTML app serving the site
 - **Updater container**: UV environment for explicit maintenance commands; Sauron `docker exec`s into it
-- **Storage**: MinIO in production; local JSON in development
+- **Storage**: Plain files under `DATA_DIR`; Docker mounts `./data:/data`, read-only for web
 
 Deployed to the clifford VPS through the tracked manual-app stack.
 - **Listings cache:** the web process keeps an in-memory tools cache; after `tools.json` edits, redeploy or hit the homepage to refresh public listings.
@@ -41,5 +41,6 @@ See `~/git/sauron` for job definitions.
 - `v1/editorial.py`: publish policy and junk blocking
 - `v1/maintenance.py`: maintenance CLI, including `slim-reset`
 - `v1/data_manager.py`: tools.json load/save and optimistic merge behavior
+- `v1/storage.py`: `DATA_DIR` paths, atomic JSON writes, and file locking
 - `v1/sitemap_builder.py`: sitemap generation
 - `v1/web.py`: public directory pages

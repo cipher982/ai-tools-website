@@ -2,27 +2,20 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from datetime import datetime
 from datetime import timezone
-from io import BytesIO
 from typing import Dict
 from typing import MutableMapping
 from typing import Set
 
-from minio.error import S3Error
-
-from ai_tools_website.v1.data_manager import BUCKET_NAME
-from ai_tools_website.v1.data_manager import get_minio_client
-from ai_tools_website.v1.storage import local_slug_registry_path
-from ai_tools_website.v1.storage import read_local_json
-from ai_tools_website.v1.storage import use_local_storage
-from ai_tools_website.v1.storage import write_local_json
+from ai_tools_website.v1.storage import data_path
+from ai_tools_website.v1.storage import read_json
+from ai_tools_website.v1.storage import write_json
 
 logger = logging.getLogger(__name__)
 
-REGISTRY_KEY = "slug_registry.json"
+REGISTRY_FILENAME = "slug_registry.json"
 DEFAULT_REGISTRY: Dict[str, Dict] = {
     "tools": {},
     "comparisons": {},
@@ -34,46 +27,18 @@ def _now_iso() -> str:
 
 
 def load_slug_registry() -> Dict[str, Dict]:
-    """Load slug registry stored in MinIO."""
-    if use_local_storage():
-        path = local_slug_registry_path()
-        data = read_local_json(path, DEFAULT_REGISTRY)
-        if not isinstance(data, dict):
-            raise ValueError("Slug registry payload is not a JSON object")
-        return data
-
-    client = get_minio_client()
-    try:
-        response = client.get_object(BUCKET_NAME, REGISTRY_KEY)
-        data = json.loads(response.read())
-        if not isinstance(data, dict):
-            raise ValueError("Slug registry payload is not a JSON object")
-        return data
-    except S3Error as exc:
-        if "NoSuchKey" in str(exc):
-            logger.info("No slug registry found, initializing new registry")
-            return json.loads(json.dumps(DEFAULT_REGISTRY))
-        logger.error("Failed to load slug registry: %s", exc)
-        raise
+    """Load the slug registry from DATA_DIR."""
+    if not data_path(REGISTRY_FILENAME).exists():
+        logger.info("No slug registry found, initializing new registry")
+    data = read_json(REGISTRY_FILENAME, DEFAULT_REGISTRY)
+    if not isinstance(data, dict):
+        raise ValueError("Slug registry payload is not a JSON object")
+    return data
 
 
 def save_slug_registry(registry: Dict[str, Dict]) -> None:
-    """Persist slug registry back to MinIO."""
-    if use_local_storage():
-        path = local_slug_registry_path()
-        write_local_json(path, registry)
-        logger.info("Saved slug registry with %d tool entries (local)", len(registry.get("tools", {})))
-        return
-
-    client = get_minio_client()
-    payload = json.dumps(registry, indent=2).encode()
-    client.put_object(
-        BUCKET_NAME,
-        REGISTRY_KEY,
-        BytesIO(payload),
-        length=len(payload),
-        content_type="application/json",
-    )
+    """Persist the slug registry to DATA_DIR."""
+    write_json(REGISTRY_FILENAME, registry)
     logger.info("Saved slug registry with %d tool entries", len(registry.get("tools", {})))
 
 

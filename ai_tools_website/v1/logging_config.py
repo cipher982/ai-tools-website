@@ -39,20 +39,17 @@ class IndentLogger:
         self._log(logging.ERROR, msg, *args, **kwargs)
 
 
-def setup_logging(log_level: str = "INFO") -> None:
+def setup_logging(log_level: str = "INFO", *, log_to_file: bool = True) -> None:
     """Set up logging configuration."""
-    # Create logs directory if it doesn't exist
-    log_dir = Path("logs")
-    log_dir.mkdir(exist_ok=True)
-
-    # Configure root logger
     root_logger = logging.getLogger()
     root_logger.setLevel(getattr(logging, log_level.upper()))
 
-    # File handler for all logs
-    file_handler = logging.FileHandler(log_dir / "ai_tools.log")
-    file_handler.setFormatter(logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s"))
-    root_logger.addHandler(file_handler)
+    if log_to_file:
+        log_dir = Path("logs")
+        log_dir.mkdir(exist_ok=True)
+        file_handler = logging.FileHandler(log_dir / "ai_tools.log")
+        file_handler.setFormatter(logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s"))
+        root_logger.addHandler(file_handler)
 
     # Stream handler for INFO and above
     stream_handler = logging.StreamHandler(sys.stdout)

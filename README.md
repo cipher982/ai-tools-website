@@ -27,7 +27,7 @@ The project used to behave like an autonomous content machine. It now does somet
 | --- | --- |
 | Live product | Directory homepage, fixed category pages, tool pages |
 | Stack | FastHTML + Python |
-| Storage | MinIO in production, local JSON in development |
+| Storage | Files under `DATA_DIR` (default `data`), mounted at `/data` in Docker |
 | Deploy | Direct Docker/manual-app on `clifford` |
 | Scheduler | Sauron |
 | Active production jobs | `aitools-sitemaps`, `aitools-umami-watchdog` |
@@ -92,16 +92,18 @@ The rendering layer only needs that thin record plus the publish policy in [`ai_
 - [`ai_tools_website/v1/editorial.py`](ai_tools_website/v1/editorial.py): publish policy, tool status, junk blocking
 - [`ai_tools_website/v1/maintenance.py`](ai_tools_website/v1/maintenance.py): maintenance CLI, including `slim-reset`
 - [`ai_tools_website/v1/sitemap_builder.py`](ai_tools_website/v1/sitemap_builder.py): sitemap generation and publish
+- [`ai_tools_website/v1/storage.py`](ai_tools_website/v1/storage.py): `DATA_DIR` paths, atomic JSON writes, and file locking
 - [`SLIM_DIRECTORY_RESET.md`](SLIM_DIRECTORY_RESET.md): first-principles reset spec
 
 ## Local Development
 
 ```bash
 uv sync
+mkdir -p data
 uv run uvicorn "ai_tools_website.v1.web:app" --reload --host 0.0.0.0 --port 8000
 ```
 
-Open `http://localhost:8000/aitools`.
+Open `http://localhost:8000/aitools`. Local data lives in `data/` unless `DATA_DIR` points elsewhere.
 
 ## Core Commands
 
@@ -132,15 +134,7 @@ Core runtime settings:
 - `LOG_LEVEL`
 - `BASE_PATH`
 - `SERVICE_URL_WEB`
-- `AITOOLS_STORAGE_BACKEND`
-- `AITOOLS_LOCAL_DATA_DIR`
-- `TOOLS_FILE`
-- `AITOOLS_SLUG_REGISTRY_FILE`
-- `MINIO_ENDPOINT`
-- `MINIO_ACCESS_KEY`
-- `MINIO_SECRET_KEY`
-- `MINIO_BUCKET_NAME`
-- `MINIO_PUBLIC_URL`
+- `DATA_DIR` (default `data`; Docker sets `/data`)
 - `UMAMI_WEBSITE_ID`
 - `UMAMI_SCRIPT_SRC`
 - `UMAMI_DOMAINS`
@@ -152,5 +146,7 @@ Legacy discovery and content-generation modules still reference model and API se
 ## Deployment Notes
 
 - The manual-app deployment recreates both the web container and the updater container.
+- Both containers mount `./data:/data`; the web container mounts it read-only and the updater mounts it read-write.
+- Both images run as root (uid 0), so no separate uid needs write access to the mounted folder.
 - Sauron executes maintenance commands inside the updater container with `docker exec`.
 - The web process keeps an in-memory tools cache. After changing `tools.json`, redeploy the app or hit the homepage to refresh listings.

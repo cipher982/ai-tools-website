@@ -13,7 +13,6 @@ import click
 from ai_tools_website.v1.data_manager import load_tools
 from ai_tools_website.v1.quality_tiers import should_refresh
 from ai_tools_website.v1.quality_tiers import tier_all_tools
-from ai_tools_website.v1.storage import use_local_storage
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +74,6 @@ def main(check_umami: bool) -> None:
     tiered = tier_all_tools(tools)
     t2 = time.perf_counter()
 
-    print(f"storage_backend={'local' if use_local_storage() else 'minio'}")
     print(f"load_tools_seconds={t1 - t0:.3f}")
     print(f"tier_all_tools_seconds={t2 - t1:.3f}")
 

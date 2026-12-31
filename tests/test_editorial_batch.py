@@ -233,8 +233,7 @@ def test_cli_reviews_local_tools_file(tmp_path, monkeypatch):
     tools_path = tmp_path / "tools.json"
     tools_path.write_text(json.dumps({"tools": [build_tool("opencode")], "last_updated": ""}, indent=2))
 
-    monkeypatch.setenv("AITOOLS_STORAGE_BACKEND", "local")
-    monkeypatch.setenv("TOOLS_FILE", str(tools_path))
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(editorial_batch, "setup_logging", lambda *args, **kwargs: None)
     monkeypatch.setattr(editorial_batch, "resolve_editorial_review_model", lambda: "glm-test")
     monkeypatch.setattr(
@@ -259,8 +258,7 @@ def test_cli_json_output_includes_review_details(tmp_path, monkeypatch):
     tools_path = tmp_path / "tools.json"
     tools_path.write_text(json.dumps({"tools": [build_tool("opencode")], "last_updated": ""}, indent=2))
 
-    monkeypatch.setenv("AITOOLS_STORAGE_BACKEND", "local")
-    monkeypatch.setenv("TOOLS_FILE", str(tools_path))
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(editorial_batch, "setup_logging", lambda *args, **kwargs: None)
     monkeypatch.setattr(editorial_batch, "resolve_editorial_review_model", lambda: "glm-test")
     monkeypatch.setattr(
@@ -286,8 +284,7 @@ def test_cli_dry_run_leaves_local_tools_file_unchanged(tmp_path, monkeypatch):
     original_payload = {"tools": [build_tool("opencode")], "last_updated": ""}
     tools_path.write_text(json.dumps(original_payload, indent=2))
 
-    monkeypatch.setenv("AITOOLS_STORAGE_BACKEND", "local")
-    monkeypatch.setenv("TOOLS_FILE", str(tools_path))
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(editorial_batch, "setup_logging", lambda *args, **kwargs: None)
     monkeypatch.setattr(editorial_batch, "resolve_editorial_review_model", lambda: "glm-test")
     monkeypatch.setattr(

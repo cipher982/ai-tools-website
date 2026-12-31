@@ -1,34 +1,24 @@
 """Data management functionality for AI tools."""
 
+import hashlib
 import json
 import logging
-import os
 from datetime import datetime
 from datetime import timezone
-from io import BytesIO
 from typing import Any
 from typing import Dict
 from typing import Optional
 from typing import Tuple
 
-from dotenv import load_dotenv
-from minio import Minio
-from minio.error import S3Error
-
-from ai_tools_website.v1.storage import local_tools_path
-from ai_tools_website.v1.storage import read_local_json
-from ai_tools_website.v1.storage import use_local_storage
-from ai_tools_website.v1.storage import write_local_json
-
-load_dotenv()
+from ai_tools_website.v1.storage import data_path
+from ai_tools_website.v1.storage import exclusive_lock
+from ai_tools_website.v1.storage import read_json
+from ai_tools_website.v1.storage import write_json
 
 logger = logging.getLogger(__name__)
 
-# Bucket name (minio only)
-BUCKET_NAME = os.getenv("MINIO_BUCKET_NAME", "")
-
-# Lazy initialization of Minio client
-_minio_client = None
+TOOLS_FILENAME = "tools.json"
+EMPTY_TOOLS: Dict[str, Any] = {"tools": [], "last_updated": ""}
 
 
 def _normalized_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -36,6 +26,14 @@ def _normalized_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     normalized = json.loads(json.dumps(payload))
     normalized.pop("_meta", None)
     return normalized
+
+
+def _payload_digest(payload: Dict[str, Any]) -> str:
+    """Fingerprint persisted content while ignoring save timestamps."""
+    normalized = _normalized_payload(payload)
+    normalized.pop("last_updated", None)
+    encoded = json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _content_changed(existing: Dict[str, Any] | None, candidate: Dict[str, Any]) -> bool:
@@ -50,48 +48,13 @@ def _content_changed(existing: Dict[str, Any] | None, candidate: Dict[str, Any])
     return existing_content != candidate_content
 
 
-def get_minio_client():
-    """Get or create Minio client with lazy initialization."""
-    if use_local_storage():
-        raise RuntimeError("Local storage enabled; MinIO client is not available")
-
-    missing = [
-        name
-        for name in ("MINIO_ENDPOINT", "MINIO_ACCESS_KEY", "MINIO_SECRET_KEY", "MINIO_BUCKET_NAME")
-        if not os.getenv(name)
-    ]
-    if missing:
-        raise RuntimeError(f"Missing MinIO configuration: {', '.join(missing)}")
-
-    global _minio_client
-    if _minio_client is None:
-        _minio_client = Minio(
-            endpoint=os.environ["MINIO_ENDPOINT"],
-            access_key=os.environ["MINIO_ACCESS_KEY"],
-            secret_key=os.environ["MINIO_SECRET_KEY"],
-            secure=True,
-        )
-
-        # Ensure bucket exists
-        try:
-            if not _minio_client.bucket_exists(BUCKET_NAME):
-                _minio_client.make_bucket(BUCKET_NAME)
-                logger.info(f"Created bucket: {BUCKET_NAME}")
-        except S3Error as e:
-            logger.error(f"Failed to ensure bucket exists: {e}")
-            raise
-
-    return _minio_client
-
-
-def _attach_meta(payload: Dict[str, Any], *, etag: Optional[str] = None, last_modified: Optional[str] = None) -> None:
-    """Attach metadata used for optimistic concurrency checks."""
+def _attach_meta(payload: Dict[str, Any], *, digest: Optional[str]) -> None:
+    """Attach metadata used for three-way merge checks."""
     base_tools = json.loads(json.dumps(payload.get("tools", [])))
     payload["_meta"] = {
-        "etag": etag,
-        "last_modified": last_modified,
         "last_updated": payload.get("last_updated"),
         "base_tools": base_tools,
+        "base_digest": digest,
     }
 
 
@@ -181,113 +144,41 @@ def _merge_tools_on_conflict(
 
 
 def load_tools() -> Dict:
-    """Load tools data from Minio storage."""
-    if use_local_storage():
-        path = local_tools_path()
-        if not path.exists():
-            empty_data = {"tools": [], "last_updated": ""}
-            write_local_json(path, empty_data)
-            _attach_meta(empty_data, last_modified=datetime.now(timezone.utc).isoformat())
-            logger.info("No local tools.json found, initializing empty list")
-            return empty_data
-        data = read_local_json(path, {"tools": [], "last_updated": ""})
-        last_modified = None
-        try:
-            stat = path.stat()
-            last_modified = datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat()
-        except Exception:
-            last_modified = None
-        _attach_meta(data, last_modified=last_modified)
-        logger.info(f"Loaded {len(data.get('tools', [])):,} tools from local storage")
+    """Load tools data from DATA_DIR without writing on a missing file."""
+    path = data_path(TOOLS_FILENAME)
+    if not path.exists():
+        data = json.loads(json.dumps(EMPTY_TOOLS))
+        _attach_meta(data, digest=None)
+        logger.info("No tools.json found, returning empty list")
         return data
 
-    client = get_minio_client()
-    try:
-        data = client.get_object(BUCKET_NAME, "tools.json")
-        response = json.loads(data.read())
-        etag = None
-        last_modified = None
-        try:
-            stat = client.stat_object(BUCKET_NAME, "tools.json")
-            etag = stat.etag
-            if stat.last_modified:
-                last_modified = stat.last_modified.isoformat()
-        except Exception:
-            pass
-        _attach_meta(response, etag=etag, last_modified=last_modified)
-        logger.info(f"Loaded {len(response['tools']):,} tools from Minio")
-        return response
-    except S3Error as e:
-        if "NoSuchKey" in str(e):
-            logger.info("No tools.json found, initializing empty list")
-            empty_data = {"tools": [], "last_updated": ""}
-            save_tools(empty_data)
-            _attach_meta(empty_data)
-            return empty_data
-        logger.error(f"Failed to get tools.json: {e}")
-        raise
+    data = read_json(TOOLS_FILENAME, EMPTY_TOOLS)
+    data.setdefault("tools", [])
+    _attach_meta(data, digest=_payload_digest(data))
+    logger.info("Loaded %d tools from %s", len(data.get("tools", [])), path)
+    return data
 
 
 def save_tools(tools_data: Dict) -> None:
-    """Save tools data to Minio storage."""
+    """Save tools data under the DATA_DIR lock, merging concurrent edits."""
     meta = tools_data.get("_meta")
-    expected_etag = meta.get("etag") if isinstance(meta, dict) else None
-    expected_last_modified = meta.get("last_modified") if isinstance(meta, dict) else None
+    base_tools = meta.get("base_tools") if isinstance(meta, dict) else None
+    base_digest = meta.get("base_digest") if isinstance(meta, dict) else None
     payload = dict(tools_data)
     payload.pop("_meta", None)
 
-    if use_local_storage():
-        path = local_tools_path()
-        latest: Dict[str, Any] | None = (
-            read_local_json(path, {"tools": [], "last_updated": ""}) if path.exists() else None
-        )
-        if expected_last_modified and path.exists():
-            try:
-                stat = path.stat()
-                current_last_modified = datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat()
-                if current_last_modified != expected_last_modified:
-                    # Try merge if we have a base snapshot
-                    base_tools = meta.get("base_tools") if isinstance(meta, dict) else None
-                    if base_tools is None:
-                        raise RuntimeError("tools.json changed since load (local storage)")
-                    latest = read_local_json(path, {"tools": [], "last_updated": ""})
-                    merged_tools = _merge_tools_on_conflict(
-                        base_tools=base_tools,
-                        ours_tools=payload.get("tools", []),
-                        latest_tools=latest.get("tools", []),
-                    )
-                    payload = dict(latest)
-                    payload["tools"] = merged_tools
-            except Exception as exc:
-                raise RuntimeError(f"tools.json changed since load (local storage): {exc}") from exc
-        payload.setdefault("tools", [])
-        if not _content_changed(latest, payload):
-            if latest is not None:
-                payload["last_updated"] = latest.get("last_updated", payload.get("last_updated", ""))
-            logger.info("No changes detected in tools.json; skipping local save")
-            return
-        payload["last_updated"] = datetime.now(timezone.utc).isoformat()
-        write_local_json(path, payload)
-        logger.info(f"Successfully saved {len(payload['tools'])} tools to local storage")
-        return
-
-    client = get_minio_client()
-    try:
+    with exclusive_lock():
+        path = data_path(TOOLS_FILENAME)
         latest: Dict[str, Any] | None = None
-        if expected_etag:
-            try:
-                stat = client.stat_object(BUCKET_NAME, "tools.json")
-                current_etag = stat.etag
-            except Exception as exc:
-                raise RuntimeError(f"Failed to stat tools.json before save: {exc}") from exc
-            if current_etag and current_etag != expected_etag:
-                base_tools = meta.get("base_tools") if isinstance(meta, dict) else None
-                if base_tools is None:
-                    raise RuntimeError("tools.json changed since load (etag mismatch)")
-                latest_resp = client.get_object(BUCKET_NAME, "tools.json")
-                latest = json.loads(latest_resp.read())
-                latest_resp.close()
-                latest_resp.release_conn()
+        if path.exists():
+            latest = read_json(TOOLS_FILENAME, EMPTY_TOOLS)
+        latest_digest = _payload_digest(latest) if latest is not None else None
+
+        if latest is not None and latest_digest != base_digest:
+            if base_tools is None:
+                if base_digest is not None:
+                    raise RuntimeError("tools.json changed since load and has no base snapshot")
+            else:
                 merged_tools = _merge_tools_on_conflict(
                     base_tools=base_tools,
                     ours_tools=payload.get("tools", []),
@@ -295,78 +186,13 @@ def save_tools(tools_data: Dict) -> None:
                 )
                 payload = dict(latest)
                 payload["tools"] = merged_tools
-        if latest is None:
-            try:
-                latest_resp = client.get_object(BUCKET_NAME, "tools.json")
-                latest = json.loads(latest_resp.read())
-                latest_resp.close()
-                latest_resp.release_conn()
-            except S3Error as exc:
-                if "NoSuchKey" not in str(exc):
-                    raise
-                latest = None
+
         payload.setdefault("tools", [])
         if not _content_changed(latest, payload):
             if latest is not None:
                 payload["last_updated"] = latest.get("last_updated", payload.get("last_updated", ""))
-            logger.info("No changes detected in tools.json; skipping Minio save")
+            logger.info("No changes detected in tools.json; skipping save")
             return
         payload["last_updated"] = datetime.now(timezone.utc).isoformat()
-        data = BytesIO(json.dumps(payload, indent=2).encode())
-        client.put_object(
-            BUCKET_NAME,
-            "tools.json",
-            data,
-            length=data.getbuffer().nbytes,
-            content_type="application/json",
-        )
-        logger.info(f"Successfully saved {len(payload['tools'])} tools to Minio")
-    except S3Error as e:
-        logger.error(f"Failed to update tools: {e}")
-        raise
-
-
-def save_tools_with_retry(tools_data: Dict, *, max_attempts: int = 3, delay_seconds: float = 0.2) -> None:
-    """Save tools with retry + merge on conflicts."""
-    base_tools = None
-    if isinstance(tools_data.get("_meta"), dict):
-        base_tools = tools_data["_meta"].get("base_tools")
-    ours_tools = tools_data.get("tools", [])
-
-    last_exc: Exception | None = None
-    for attempt in range(max_attempts):
-        try:
-            save_tools(tools_data)
-            return
-        except RuntimeError as exc:
-            last_exc = exc
-            msg = str(exc)
-            if "changed since load" not in msg and "etag mismatch" not in msg:
-                raise
-            if attempt >= max_attempts - 1:
-                break
-
-            latest = load_tools()
-            latest_tools = latest.get("tools", [])
-            if base_tools:
-                merged = _merge_tools_on_conflict(
-                    base_tools=base_tools,
-                    ours_tools=ours_tools,
-                    latest_tools=latest_tools,
-                )
-                tools_data = dict(latest)
-                tools_data["tools"] = merged
-                base_tools = latest.get("_meta", {}).get("base_tools", latest_tools)
-                ours_tools = merged
-            else:
-                tools_data = dict(latest)
-                tools_data["tools"] = ours_tools
-                base_tools = latest.get("_meta", {}).get("base_tools", latest_tools)
-
-            if delay_seconds:
-                import time
-
-                time.sleep(delay_seconds)
-
-    if last_exc:
-        raise last_exc
+        write_json(TOOLS_FILENAME, payload)
+        logger.info("Saved %d tools to %s", len(payload["tools"]), path)

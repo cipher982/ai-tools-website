@@ -3,19 +3,14 @@
 import json
 import logging
 import sqlite3
-import tempfile
 from contextlib import contextmanager
-from io import BytesIO
-from pathlib import Path
 from typing import Dict
 from typing import List
+from urllib.parse import quote
 
-from minio.error import S3Error
+from ai_tools_website.v1.storage import data_path
 
-from ai_tools_website.v1.data_manager import BUCKET_NAME
-from ai_tools_website.v1.data_manager import get_minio_client
-
-DB_FILE_KEY = "pipeline_history.db"
+DB_FILENAME = "pipeline_history.db"
 
 logger = logging.getLogger(__name__)
 
@@ -38,79 +33,38 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
 
 @contextmanager
 def pipeline_db(readonly: bool = True):
-    """Download SQLite from MinIO, yield connection, and optionally upload changes back."""
-
-    # Create temporary file for SQLite operations
-    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp_file:
-        tmp_path = Path(tmp_file.name)
-
+    """Open the shared SQLite database in place."""
+    path = data_path(DB_FILENAME)
     conn = None
     try:
-        client = get_minio_client()
-
-        # Try to download existing DB
-        response = None
-        try:
-            response = client.get_object(BUCKET_NAME, DB_FILE_KEY)
-            with open(tmp_path, "wb") as db_out:
-                db_out.write(response.read())
-            logger.debug("Downloaded existing pipeline database from MinIO")
-        except S3Error as e:
-            if e.code in {"NoSuchKey", "NoSuchObject"}:
-                logger.info(f"No existing database found, will initialize local DB: {e.code}")
-            elif readonly:
-                logger.warning(
-                    f"Failed to download pipeline database in readonly mode ({e.code}); using empty local DB"
-                )
+        if readonly:
+            if path.exists():
+                conn = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout = 30000")
             else:
-                raise
-        except Exception as e:
-            if readonly:
-                logger.warning(f"Failed to download pipeline database in readonly mode ({e}); using empty local DB")
-            else:
-                raise
-        finally:
-            if response is not None:
-                try:
-                    if hasattr(response, "close"):
-                        response.close()
-                finally:
-                    if hasattr(response, "release_conn"):
-                        response.release_conn()
+                conn = sqlite3.connect(":memory:")
+                conn.row_factory = sqlite3.Row
+                conn.execute(SCHEMA)
+                conn.commit()
+            yield conn
+            return
 
-        # Open SQLite connection
-        conn = sqlite3.connect(str(tmp_path))
-        conn.row_factory = sqlite3.Row  # Enable dict-like access
-
-        # Initialize schema if needed
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(path), timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 30000")
         conn.execute(SCHEMA)
         conn.commit()
-
-        # Yield connection for operations
         yield conn
-
-        if not readonly:
-            # Commit any pending transactions before reading SQLite file
-            conn.commit()
-            conn.close()
-            conn = None
-
-            # Upload updated database back to MinIO
-            with open(tmp_path, "rb") as db_file:
-                db_data = db_file.read()
-            client.put_object(
-                BUCKET_NAME, DB_FILE_KEY, BytesIO(db_data), len(db_data), content_type="application/octet-stream"
-            )
-            logger.debug("Uploaded updated pipeline database to MinIO")
-
+        conn.commit()
+    except Exception:
+        if conn is not None:
+            conn.rollback()
+        raise
     finally:
         if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-        # Cleanup temporary file
-        tmp_path.unlink(missing_ok=True)
+            conn.close()
 
 
 def record_pipeline_run(pipeline: str, run_data: Dict) -> None:
@@ -137,7 +91,7 @@ def record_pipeline_run(pipeline: str, run_data: Dict) -> None:
             ],
         )
 
-    logger.info(f"Recorded pipeline run: {pipeline} - {run_data.get('status')}")
+    logger.info("Recorded pipeline run: %s - %s", pipeline, run_data.get("status"))
 
 
 def get_latest_pipeline_status() -> List[Dict]:

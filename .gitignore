@@ -28,7 +28,6 @@ MANIFEST
 
 # Generated files
 public/
-dev_cache/
 data/
 
 # PyInstaller
